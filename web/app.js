@@ -17,6 +17,17 @@
     "#0891b2", // petróleo
   ];
 
+  const DEFAULT_SCRIPT_EXAMPLE = [
+    "init 64",
+    "alloc 10 first",
+    "alloc 8 first",
+    "freeid 2",
+    "alloc 6 best",
+    "show",
+    "stats",
+    "EOF",
+  ].join("\n");
+
   // Estado da simulação (snapshots pré-calculados pelo núcleo Python)
   const state = {
     steps: [],
@@ -31,6 +42,10 @@
   const els = {
     fileInput: document.getElementById("scriptFileInput"),
     btnLoadSample: document.getElementById("btnLoadSample"),
+    scriptTextInput: document.getElementById("scriptTextInput"),
+    btnRunScript: document.getElementById("btnRunScript"),
+    btnFillExample: document.getElementById("btnFillExample"),
+    btnClearScript: document.getElementById("btnClearScript"),
     btnPrev: document.getElementById("btnPrev"),
     btnNext: document.getElementById("btnNext"),
     btnPlay: document.getElementById("btnPlay"),
@@ -185,12 +200,30 @@
       state.currentIndex = -1;
       state.scriptName = filename;
       render();
+      return true;
     } catch (err) {
       state.steps = [];
       state.currentIndex = -1;
       state.scriptName = filename || "";
       state.loadError = err.message || "Falha inesperada ao carregar o roteiro.";
       render();
+      return false;
+    }
+  }
+
+  async function runTextInputScript() {
+    const rawText = els.scriptTextInput ? els.scriptTextInput.value : "";
+    if (!rawText.trim()) {
+      pausePlayback();
+      state.loadError = "Digite ou cole um roteiro de comandos na caixa de texto antes de carregar.";
+      render();
+      if (els.scriptTextInput) els.scriptTextInput.focus();
+      return;
+    }
+
+    const ok = await loadScriptText(rawText, "Roteiro digitado");
+    if (ok && els.scriptTextInput && document.activeElement === els.scriptTextInput) {
+      els.scriptTextInput.blur();
     }
   }
 
@@ -211,6 +244,9 @@
       state.steps = payload.steps;
       state.currentIndex = -1;
       state.scriptName = "exemplo_nextfit.cmd (amostra)";
+      if (els.scriptTextInput) {
+        els.scriptTextInput.value = payload.steps.map((s) => s.command).join("\n") + "\nEOF";
+      }
       render();
     } catch (err) {
       state.loadError = err.message || "Falha ao carregar exemplo demonstrativo.";
@@ -317,7 +353,7 @@
           `Clique em <strong>Avançar</strong> ou <strong>Reproduzir</strong> para executar o Passo 1 (<code>${escapeHtml(state.steps[0].command)}</code>).`;
       } else {
         els.memoryEmptyText.innerHTML =
-          `Carregue um arquivo <code>.cmd</code> ou <code>.txt</code> e clique em <strong>Avançar</strong> ou <strong>Reproduzir</strong> para iniciar a simulação.`;
+          `Cole um roteiro na caixa acima ou carregue um arquivo <code>.cmd</code> / <code>.txt</code> e clique em <strong>Avançar</strong> ou <strong>Reproduzir</strong> para iniciar a simulação.`;
       }
       return;
     }
@@ -689,7 +725,7 @@
 
     if (total === 0) {
       els.stepsTimeline.innerHTML =
-        `<li class="timeline-empty muted">Carregue um arquivo <code>.cmd</code> ou <code>.txt</code> para ver os comandos válidos.</li>`;
+        `<li class="timeline-empty muted">Digite um roteiro acima ou carregue um arquivo <code>.cmd</code> / <code>.txt</code> para ver os comandos válidos.</li>`;
       return;
     }
 
@@ -752,10 +788,42 @@
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     const text = await file.text();
+    if (els.scriptTextInput) {
+      els.scriptTextInput.value = text;
+    }
     await loadScriptText(text, file.name);
     // Permite recarregar o mesmo arquivo novamente se o usuário editá-lo
     els.fileInput.value = "";
   });
+
+  if (els.btnRunScript) {
+    els.btnRunScript.addEventListener("click", runTextInputScript);
+  }
+
+  if (els.btnFillExample) {
+    els.btnFillExample.addEventListener("click", () => {
+      if (!els.scriptTextInput) return;
+      els.scriptTextInput.value = DEFAULT_SCRIPT_EXAMPLE;
+      els.scriptTextInput.focus();
+    });
+  }
+
+  if (els.btnClearScript) {
+    els.btnClearScript.addEventListener("click", () => {
+      if (!els.scriptTextInput) return;
+      els.scriptTextInput.value = "";
+      els.scriptTextInput.focus();
+    });
+  }
+
+  if (els.scriptTextInput) {
+    els.scriptTextInput.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        runTextInputScript();
+      }
+    });
+  }
 
   els.btnLoadSample.addEventListener("click", loadSampleTrace);
   els.btnNext.addEventListener("click", stepNextManual);
@@ -772,7 +840,11 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (document.activeElement === els.intervalInput) return;
+    const active = document.activeElement;
+    const activeTag = active ? active.tagName : "";
+    if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT" || (active && active.isContentEditable)) {
+      return;
+    }
     if (e.key === "ArrowRight") {
       e.preventDefault();
       stepNextManual();

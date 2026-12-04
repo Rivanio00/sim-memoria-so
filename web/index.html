@@ -24,6 +24,41 @@
   </header>
 
   <main class="container">
+    <!-- Entrada Direta de Roteiro (Texto Formatado) -->
+    <details id="scriptEditorPanel" class="panel editor-panel" open>
+      <summary class="editor-summary">
+        <div class="editor-summary-text">
+          <h2>Entrada Direta de Roteiro</h2>
+          <p class="panel-hint">Cole ou digite comandos diretamente (<code>init</code>, <code>alloc</code>, <code>freeid</code>, <code>freeaddr</code>, <code>defrag</code>; <code>show</code>, <code>stats</code>, <code>#</code> e <code>EOF</code> são aceitos)</p>
+        </div>
+        <span class="editor-toggle-hint" aria-hidden="true">Recolher / Expandir</span>
+      </summary>
+      <div class="editor-body">
+        <label class="sr-only" for="scriptTextInput">Roteiro de comandos</label>
+        <textarea
+          id="scriptTextInput"
+          class="script-textarea"
+          rows="8"
+          spellcheck="false"
+          placeholder="init 64&#10;alloc 10 first&#10;alloc 8 first&#10;freeid 2&#10;alloc 6 best&#10;show&#10;stats&#10;EOF"
+        ></textarea>
+        <div class="editor-actions">
+          <div class="editor-buttons">
+            <button id="btnRunScript" class="btn btn-primary" type="button" title="Atalho no editor: Ctrl+Enter">
+              ▶ Carregar Roteiro
+            </button>
+            <button id="btnFillExample" class="btn" type="button" title="Preenche o editor com um roteiro de exemplo">
+              Preencher Exemplo
+            </button>
+            <button id="btnClearScript" class="btn" type="button">
+              Limpar
+            </button>
+          </div>
+          <span class="editor-hint">Atalho: <kbd>Ctrl</kbd> + <kbd>Enter</kbd> para carregar</span>
+        </div>
+      </div>
+    </details>
+
     <!-- Barra de Controles de Execução -->
     <section class="panel controls-panel" aria-label="Controles de execução">
       <div class="controls-group">
@@ -90,7 +125,7 @@
 
       <!-- Estado vazio (antes do passo 1 ou sem roteiro) -->
       <div id="memoryEmptyState" class="memory-empty">
-        <p id="memoryEmptyText">Carregue um arquivo <code>.cmd</code> ou <code>.txt</code> e clique em <strong>Avançar</strong> ou <strong>Reproduzir</strong> para iniciar a simulação.</p>
+        <p id="memoryEmptyText">Cole um roteiro na caixa acima ou carregue um arquivo <code>.cmd</code> / <code>.txt</code> e clique em <strong>Avançar</strong> ou <strong>Reproduzir</strong> para iniciar a simulação.</p>
       </div>
 
       <!-- Área visual da barra de memória -->
@@ -203,7 +238,7 @@
           <span id="timelineCount" class="muted">0 passos</span>
         </div>
         <ol id="stepsTimeline" class="steps-timeline">
-          <li class="timeline-empty muted">Carregue um arquivo <code>.cmd</code> ou <code>.txt</code> para ver os comandos válidos.</li>
+          <li class="timeline-empty muted">Digite um roteiro acima ou carregue um arquivo <code>.cmd</code> / <code>.txt</code> para ver os comandos válidos.</li>
         </ol>
       </section>
     </section>

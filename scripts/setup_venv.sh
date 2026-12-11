@@ -36,7 +36,7 @@ fi
 
 echo "Python da .venv: $("$VENV_PYTHON" --version)"
 echo "Validando a sintaxe do código..."
-"$VENV_PYTHON" -m compileall -q cli core tests server.py
+"$VENV_PYTHON" -m compileall -q benchmarks cli core tests server.py
 
 echo "Executando os testes..."
 "$VENV_PYTHON" -m unittest discover -s tests -v

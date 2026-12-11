@@ -19,9 +19,13 @@ import sys
 from pathlib import Path
 from typing import Optional, TextIO
 
+from core.arena import BackingMode, get_hugepage_system_info
 from core.manager import MemoryManager
 from core.models import StepResult
 from core.runner import execute_command_line
+
+MAX_EXACT_MAP_BYTES = 256
+SCALED_MAP_WIDTH = 64
 
 
 class MemoryCLI:
@@ -62,13 +66,55 @@ class MemoryCLI:
                 cells.append(str(block.id)[-1] * block.size)
         return "[" + "".join(cells) + "]"
 
+    def _scaled_map_lines(self, width: int = SCALED_MAP_WIDTH) -> tuple[str, str]:
+        """Resumo proporcional para arenas grandes (ex.: dezenas/centenas de MiB)."""
+        total = self.manager.total_size
+        usage_chars = []
+        id_chars = []
+        for col in range(width):
+            seg_start = (col * total) // width
+            seg_end = ((col + 1) * total) // width
+            if seg_end <= seg_start:
+                seg_end = seg_start + 1
+            best_block = None
+            best_overlap = 0
+            for block in self.manager.blocks:
+                if block.free:
+                    continue
+                overlap = min(block.end, seg_end) - max(block.start, seg_start)
+                if overlap > best_overlap:
+                    best_overlap = overlap
+                    best_block = block
+            if best_block is None:
+                usage_chars.append(".")
+                id_chars.append(".")
+            else:
+                usage_chars.append("#")
+                id_chars.append(str(best_block.id)[-1])
+        return "[" + "".join(usage_chars) + "]", "[" + "".join(id_chars) + "]"
+
     def print_map(self) -> None:
         total = self.manager.total_size
-        separator = "-" * (total + 2)
-        print(f"Mapa de Memória ({total} bytes)", file=self.out)
+        if total <= MAX_EXACT_MAP_BYTES:
+            separator = "-" * (total + 2)
+            print(f"Mapa de Memória ({total} bytes)", file=self.out)
+            print(separator, file=self.out)
+            print(self._usage_line(), file=self.out)
+            print(self._ids_line(), file=self.out)
+            print(separator, file=self.out)
+            return
+
+        usage_line, ids_line = self._scaled_map_lines(SCALED_MAP_WIDTH)
+        separator = "-" * (SCALED_MAP_WIDTH + 2)
+        bytes_per_col = total / SCALED_MAP_WIDTH
+        print(
+            f"Mapa de Memória ({total} bytes — escala reduzida: "
+            f"{SCALED_MAP_WIDTH} colunas, ~{bytes_per_col:,.0f} B/coluna)",
+            file=self.out,
+        )
         print(separator, file=self.out)
-        print(self._usage_line(), file=self.out)
-        print(self._ids_line(), file=self.out)
+        print(usage_line, file=self.out)
+        print(ids_line, file=self.out)
         print(separator, file=self.out)
 
     def print_active_blocks(self) -> None:
@@ -93,6 +139,57 @@ class MemoryCLI:
         print(f"Buracos (fragmentação externa): {st.holes_count}", file=self.out)
         print(f"Maior buraco livre: {st.largest_hole} bytes", file=self.out)
         print(f"Uso efetivo: {st.effective_usage:.2f}%", file=self.out)
+        if self.manager.arena is not None:
+            info = self.manager.backing_info()
+            smaps = info["smaps"]
+            print(
+                f"Backing físico: {info['effective_mode']} "
+                f"(solicitado={info['requested_mode']}, "
+                f"mapeado={info['mapped_size'] / (1024 * 1024):.2f} MiB, "
+                f"RSS={smaps['rss_kb'] / 1024:.2f} MiB, "
+                f"AnonHugePages={smaps['anon_hugepages_kb'] / 1024:.2f} MiB, "
+                f"Hugetlb={smaps['hugetlb_kb'] / 1024:.2f} MiB)",
+                file=self.out,
+            )
+
+    def print_backing(self) -> None:
+        """Exibe o estado detalhado do backing físico (mmap/HugePages) e do kernel."""
+        info = self.manager.backing_info()
+        sys_info = get_hugepage_system_info()
+        print("== Backing de Memória (Linux mmap / HugePages) ==", file=self.out)
+        print(
+            f"Modo solicitado: {info['requested_mode']} | "
+            f"Modo efetivo: {info['effective_mode']}",
+            file=self.out,
+        )
+        if info["active"]:
+            smaps = info["smaps"]
+            print(
+                f"Endereço base: {info['base_addr']} "
+                f"(alinhado 2 MiB: {'sim' if info['aligned_2mb'] else 'não'})",
+                file=self.out,
+            )
+            print(
+                f"Tamanho lógico: {info['logical_size']} bytes | "
+                f"Mapeado no kernel: {info['mapped_size']} bytes",
+                file=self.out,
+            )
+            print(
+                f"smaps -> RSS: {smaps['rss_kb']} kB | "
+                f"AnonHugePages: {smaps['anon_hugepages_kb']} kB | "
+                f"Hugetlb: {smaps['hugetlb_kb']} kB | "
+                f"KernelPageSize: {smaps['kernel_page_size_kb']} kB",
+                file=self.out,
+            )
+        else:
+            print("Arena física: inativa (modo lógico ou memória ainda não inicializada).", file=self.out)
+        print(
+            f"Sistema -> PageSize: {sys_info['page_size_bytes']} B | "
+            f"Hugepagesize: {sys_info['hugepage_size_bytes'] // 1024} kB | "
+            f"HugePages livres/total: {sys_info['hugepages_free']}/{sys_info['hugepages_total']} | "
+            f"THP: {sys_info['thp_enabled']}",
+            file=self.out,
+        )
 
     def print_show(self) -> None:
         """Mapa + blocos ativos + estatísticas (formato do exemplo do PDF)."""
@@ -109,6 +206,7 @@ class MemoryCLI:
         print("  freeaddr <endereço>            Libera o bloco que inicia no endereço.", file=self.out)
         print("  show                           Exibe mapa, blocos ativos e estatísticas.", file=self.out)
         print("  stats                          Exibe apenas as estatísticas.", file=self.out)
+        print("  backing                        Exibe o estado do backing físico (mmap/HugePages).", file=self.out)
         print("  defrag <init|end|opt>          Compacta a memória e mostra o resumo.", file=self.out)
         print("  help                           Exibe esta ajuda.", file=self.out)
         print("  exit | quit | sair             Encerra a CLI.", file=self.out)
@@ -234,6 +332,13 @@ class MemoryCLI:
                 self.print_stats()
             return True
 
+        if op == "backing":
+            if len(parts) != 1:
+                print("Uso: backing", file=self.out)
+            else:
+                self.print_backing()
+            return True
+
         try:
             result = execute_command_line(self.manager, clean)
         except (ValueError, RuntimeError) as exc:
@@ -245,10 +350,18 @@ class MemoryCLI:
             return True
 
         if result.event.action == "init":
-            print(
-                f"Memória inicializada com {self.manager.total_size} bytes.",
-                file=self.out,
-            )
+            if self.manager.arena is not None:
+                info = self.manager.backing_info()
+                print(
+                    f"Memória inicializada com {self.manager.total_size} bytes "
+                    f"(backing={info['effective_mode']}, mapeado={info['mapped_size']} bytes).",
+                    file=self.out,
+                )
+            else:
+                print(
+                    f"Memória inicializada com {self.manager.total_size} bytes.",
+                    file=self.out,
+                )
         elif result.event.action == "alloc":
             self._print_alloc(result)
         elif result.event.action in ("freeid", "freeaddr"):
@@ -325,15 +438,49 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="Não ecoa os comandos ao executar um roteiro.",
     )
+    parser.add_argument(
+        "--backing",
+        choices=[m.value for m in BackingMode],
+        default=None,
+        help=(
+            "Modo de respaldo real em RAM: logical (padrão, sem mmap), "
+            "standard (4 KiB com MADV_NOHUGEPAGE), thp (2 MiB via MADV_HUGEPAGE), "
+            "hugetlb (2 MiB via MAP_HUGETLB) ou auto (tenta hugetlb e cai para thp)."
+        ),
+    )
+    parser.add_argument(
+        "--hugepages",
+        action="store_true",
+        help="Atalho para --backing auto (usa MAP_HUGETLB se reservado ou THP 2 MiB).",
+    )
+    parser.add_argument(
+        "--no-touch",
+        action="store_true",
+        help="Não preenche a memória física durante alloc (paginação sob demanda).",
+    )
     args = parser.parse_args(argv)
 
-    cli = MemoryCLI()
-    if args.roteiro:
-        cli.echo_commands = not args.no_echo
-        return 0 if cli.run_script(args.roteiro) else 1
+    if args.backing is not None:
+        backing_mode = BackingMode(args.backing)
+    elif args.hugepages:
+        backing_mode = BackingMode.AUTO
+    else:
+        backing_mode = BackingMode.LOGICAL
 
-    cli.interactive()
-    return 0
+    manager = MemoryManager(
+        backing_mode=backing_mode,
+        touch_on_alloc=not args.no_touch,
+    )
+    cli = MemoryCLI(manager=manager)
+    try:
+        if args.roteiro:
+            cli.echo_commands = not args.no_echo
+            return 0 if cli.run_script(args.roteiro) else 1
+
+        cli.interactive()
+        return 0
+    finally:
+        manager.close()
 
 
 if __name__ == "__main__":

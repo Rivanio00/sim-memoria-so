@@ -1,5 +1,6 @@
 from __future__ import annotations
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
+from .arena import BackingMode, MemoryArena
 from .models import (
     Block,
     DefragOption,
@@ -12,11 +13,103 @@ from .models import (
 
 
 class MemoryManager:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        backing_mode: BackingMode | str = BackingMode.LOGICAL,
+        *,
+        touch_on_alloc: bool = True,
+        zero_on_free: bool = False,
+    ) -> None:
+        if not isinstance(backing_mode, BackingMode):
+            try:
+                backing_mode = BackingMode(str(backing_mode).lower())
+            except ValueError as exc:
+                raise ValueError(
+                    f"Modo de backing inválido: '{backing_mode}'. "
+                    "Use logical, standard, thp, hugetlb ou auto."
+                ) from exc
+
+        self.backing_mode: BackingMode = backing_mode
+        self.touch_on_alloc: bool = touch_on_alloc
+        self.zero_on_free: bool = zero_on_free
+        self.arena: Optional[MemoryArena] = None
+
         self.total_size: int = 0
         self.blocks: List[Block] = []
         self.next_id: int = 1
         self.next_fit_ptr: int = 0
+
+    def close(self) -> None:
+        """Libera a arena física associada (munmap), se existir."""
+        if self.arena is not None:
+            self.arena.close()
+            self.arena = None
+
+    def __enter__(self) -> "MemoryManager":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def backing_info(self) -> Dict[str, Any]:
+        """Retorna metadados do backing físico (ou indica modo puramente lógico)."""
+        if self.arena is None:
+            return {
+                "active": False,
+                "requested_mode": self.backing_mode.value,
+                "effective_mode": self.backing_mode.value,
+                "logical_size": self.total_size,
+                "mapped_size": 0,
+            }
+        return {"active": True, **self.arena.info()}
+
+    @staticmethod
+    def block_tag_byte(block_id: int) -> int:
+        """Byte determinístico não-nulo usado para preencher e validar blocos."""
+        return ((block_id - 1) % 251) + 1
+
+    def _find_allocated_block(self, block_id: int) -> Block:
+        self._ensure_initialized()
+        block = next(
+            (b for b in self.blocks if not b.free and b.id == block_id),
+            None,
+        )
+        if block is None:
+            raise KeyError(f"Erro: bloco com id={block_id} não encontrado.")
+        return block
+
+    def write_block(self, block_id: int, data: bytes | bytearray | memoryview, offset: int = 0) -> None:
+        """Escreve bytes reais dentro do bloco alocado na arena física."""
+        if self.arena is None:
+            raise RuntimeError("Erro: escrita real requer backing físico (standard, thp, hugetlb ou auto).")
+        block = self._find_allocated_block(block_id)
+        size = len(data)
+        if offset < 0 or offset + size > block.size:
+            raise IndexError(
+                f"Escrita fora dos limites do bloco id={block_id} (tamanho={block.size}, "
+                f"offset={offset}, len={size})."
+            )
+        self.arena.write(block.start + offset, data)
+
+    def read_block(self, block_id: int, size: Optional[int] = None, offset: int = 0) -> bytes:
+        """Lê bytes reais de um bloco alocado na arena física."""
+        if self.arena is None:
+            raise RuntimeError("Erro: leitura real requer backing físico (standard, thp, hugetlb ou auto).")
+        block = self._find_allocated_block(block_id)
+        if size is None:
+            size = block.size - offset
+        if offset < 0 or size < 0 or offset + size > block.size:
+            raise IndexError(
+                f"Leitura fora dos limites do bloco id={block_id} (tamanho={block.size}, "
+                f"offset={offset}, size={size})."
+            )
+        return self.arena.read(block.start + offset, size)
 
     def _ensure_initialized(self) -> None:
         if self.total_size <= 0 or not self.blocks:
@@ -53,6 +146,13 @@ class MemoryManager:
     def init(self, size: int) -> StepResult:
         if size <= 0:
             raise ValueError("Erro: tamanho da memória deve ser maior que zero.")
+
+        new_arena: Optional[MemoryArena] = None
+        if self.backing_mode is not BackingMode.LOGICAL:
+            new_arena = MemoryArena(size, mode=self.backing_mode)
+
+        self.close()
+        self.arena = new_arena
         self.total_size = size
         self.blocks = [Block(id=None, start=0, size=size, free=True)]
         self.next_id = 1
@@ -149,6 +249,13 @@ class MemoryManager:
 
         self.blocks[chosen_idx : chosen_idx + 1] = new_slice
 
+        if self.arena is not None and self.touch_on_alloc and allocated_block.id is not None:
+            self.arena.fill(
+                allocated_block.start,
+                allocated_block.size,
+                self.block_tag_byte(allocated_block.id),
+            )
+
         if alg == FitAlg.NEXT:
             self.next_fit_ptr = allocated_block.end
 
@@ -187,6 +294,8 @@ class MemoryManager:
     def _free_at_index(self, idx: int, cmd: str, action: str) -> StepResult:
         target = self.blocks[idx]
         freed_info = target.to_dict()
+        if self.arena is not None and self.zero_on_free:
+            self.arena.fill(target.start, target.size, 0)
         target.id = None
         target.free = True
 
@@ -242,9 +351,6 @@ class MemoryManager:
         else:
             new_blocks = self._layout_opt(allocated, self.total_size)
 
-        self.blocks = new_blocks
-        self.next_fit_ptr = 0
-
         moved = []
         for block in new_blocks:
             if block.free:
@@ -257,6 +363,27 @@ class MemoryManager:
                     "new_start": block.start,
                     "size": block.size,
                 })
+
+        # Se há arena física, move os bytes reais em ordem segura contra sobreposição:
+        # blocos que vão para a esquerda (new_start < old_start) da esquerda para a direita;
+        # blocos que vão para a direita (new_start > old_start) da direita para a esquerda.
+        if self.arena is not None and moved:
+            left_moves = sorted(
+                (m for m in moved if m["new_start"] < m["old_start"]),
+                key=lambda m: m["old_start"],
+            )
+            right_moves = sorted(
+                (m for m in moved if m["new_start"] > m["old_start"]),
+                key=lambda m: m["old_start"],
+                reverse=True,
+            )
+            for item in left_moves:
+                self.arena.move(item["old_start"], item["new_start"], item["size"])
+            for item in right_moves:
+                self.arena.move(item["old_start"], item["new_start"], item["size"])
+
+        self.blocks = new_blocks
+        self.next_fit_ptr = 0
 
         event = StepEvent(
             action="defrag",

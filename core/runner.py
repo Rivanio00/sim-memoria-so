@@ -85,7 +85,7 @@ def build_simulation_trace(script_text: str) -> Dict[str, Any]:
         op = clean.split()[0].lower()
         if op == "eof":
             break
-        if op in ("show", "stats"):
+        if op in ("show", "stats", "backing"):
             continue
         valid_commands.append(clean)
 

@@ -10,18 +10,27 @@ A arquitetura separa o núcleo de simulação (em **Python**, sem dependências 
 
 ```text
 sim-memoria-so/
+├── benchmarks/                 # Suíte de benchmarks (páginas 4 KiB vs HugePages 2 MiB)
+│   ├── __init__.py
+│   ├── bench_hugepages.py      # Comparativo de tempo, page faults e /proc/self/smaps
+│   └── results.json            # Resultados salvos da execução mais recente
 ├── cli/                        # Interface de linha de comando (modo interativo e roteiros)
 │   ├── __init__.py
 │   ├── __main__.py             # Permite executar com "python -m cli"
-│   └── main.py                 # Prompt, formatação de show/stats e resumo do defrag
-├── core/                       # Núcleo da simulação (alocação, coalescência, defrag e snapshots)
+│   └── main.py                 # Prompt, flags --backing/--hugepages, show/stats/backing e defrag
+├── core/                       # Núcleo da simulação (alocação, coalescência, defrag e arena mmap)
 │   ├── __init__.py
+│   ├── arena.py                # Backing físico real em RAM via ctypes + libc mmap/madvise
 │   ├── manager.py
 │   ├── models.py
 │   └── runner.py
-├── docs/                       # Documentação técnica e contratos de integração da equipe
+├── docs/                       # Documentação técnica, contratos e relatório de HugePages
 │   ├── CONTRATOS.md
-│   └── DECISOES_PROJETO.md
+│   ├── DECISOES_PROJETO.md
+│   ├── DOCUMENTACAO.md
+│   ├── DOCUMENTACAO.pdf
+│   ├── RELATORIO_HUGEPAGES.md
+│   └── RELATORIO_HUGEPAGES.pdf
 ├── scripts/                    # Roteiros de teste (.cmd) e script de criação da .venv
 │   ├── exemplo_defrag.cmd
 │   ├── exemplo_geral.cmd
@@ -153,6 +162,29 @@ Uso efetivo: 25.00%
 3. Clique em **Carregar Roteiro (.cmd)** e selecione qualquer arquivo da pasta `scripts/` (ex.: `scripts/exemplo_nextfit.cmd` ou `scripts/exemplo_defrag.cmd`).
 4. Utilize os controles **Avançar**, **Voltar**, **Reproduzir / Pausar** (com intervalo configurável em segundos, ex.: `0.5`) e **Reiniciar**.
 
+### 4. Executar com Backing Real em RAM e HugePages (Linux)
+
+O núcleo pode operar sobre uma arena real mapeada via `mmap`/`madvise` (via `ctypes`, sem dependências externas), suportando páginas de **4 KiB** (`standard`), **Transparent Huge Pages de 2 MiB** (`thp`, sem `sudo`), **HugeTLB explícito** (`hugetlb`, via `MAP_HUGETLB`) ou seleção automática (`auto` / `--hugepages`):
+
+```bash
+# Páginas padrão de 4 KiB (MADV_NOHUGEPAGE)
+python -m cli.main --backing standard scripts/exemplo_hugepages.cmd
+
+# Transparent Huge Pages de 2 MiB (MADV_HUGEPAGE — não exige sudo)
+python -m cli.main --backing thp scripts/exemplo_hugepages.cmd
+
+# Modo automático (tenta MAP_HUGETLB; se não houver reserva, usa THP)
+python -m cli.main --hugepages scripts/exemplo_hugepages.cmd
+```
+
+**Rodar o comparativo de desempenho (4 KiB vs HugePages 2 MiB):**
+
+```bash
+python -m benchmarks.bench_hugepages --sizes 64,128,256 --rounds 5 --json benchmarks/results.json
+```
+
+Para incluir `MAP_HUGETLB` explícito na comparação, reserve hugepages temporariamente antes de rodar o benchmark (`sudo sysctl -w vm.nr_hugepages=140`) e libere ao final (`sudo sysctl -w vm.nr_hugepages=0`).
+
 ---
 
 ## Comandos Suportados (CLI e Roteiros `.cmd`)
@@ -165,6 +197,7 @@ Uso efetivo: 25.00%
 | `freeaddr <end>` | Libera o bloco que inicia no endereço `<end>` e realiza coalescência com buracos vizinhos. |
 | `show` | Exibe o mapa textual de duas linhas (`#/.` e IDs), a lista de blocos ativos e as estatísticas. |
 | `stats` | Exibe apenas as estatísticas (tamanho total, ocupado, livre, buracos, maior buraco e uso efetivo). |
+| `backing` | Exibe o estado do backing físico (`mmap`/HugePages), métricas de `/proc/self/smaps` e configuração do kernel. |
 | `defrag <modo>` | Compacta a memória mantendo ordem relativa e IDs (`init`, `end` ou `opt`), mostra blocos movidos/bytes deslocados e o mapa resultante, e reseta o ponteiro do Next Fit para `0`. |
 | `help` | (Somente modo interativo) Lista os comandos disponíveis. |
 | `exit` / `quit` / `sair` | (Somente modo interativo) Encerra a CLI. |
@@ -179,3 +212,4 @@ Em roteiros `.cmd`, linhas em branco e trechos iniciados por `#` são ignorados,
 
 * [`docs/CONTRATOS.md`](docs/CONTRATOS.md): Especificação da API interna entre o núcleo Python e as interfaces CLI e Web.
 * [`docs/DECISOES_PROJETO.md`](docs/DECISOES_PROJETO.md): Detalhamento das classes, estruturas de dados, algoritmos e decisões de arquitetura.
+* [`docs/RELATORIO_HUGEPAGES.md`](docs/RELATORIO_HUGEPAGES.md) / [`docs/RELATORIO_HUGEPAGES.pdf`](docs/RELATORIO_HUGEPAGES.pdf): Relatório técnico completo da implementação com HugePages e análise dos benchmarks.
